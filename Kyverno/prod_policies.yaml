@@ -1,0 +1,354 @@
+# =========================================================
+# 1. SECURITY BASELINE (ENFORCE)
+# Blocks immediate threats. Non-negotiable security.
+# =========================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: prod-security-baseline
+  annotations:
+    policies.kyverno.io/category: Security
+    policies.kyverno.io/severity: High
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    # [1] Disallow Privileged Containers
+    - name: disallow-privileged
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "Privileged mode is disabled in production."
+        pattern:
+          spec:
+            containers:
+            - securityContext:
+                privileged: false
+
+    # [2] Disallow Root User
+    - name: disallow-root-user
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "Running as root is forbidden. Set runAsNonRoot: true."
+        pattern:
+          spec:
+            containers:
+            - securityContext:
+                runAsNonRoot: true
+
+    # [3] Disallow Host Namespaces
+    - name: disallow-host-namespaces
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "Sharing host namespaces (PID/IPC/Network) is disallowed."
+        pattern:
+          spec:
+            hostPID: false
+            hostIPC: false
+            hostNetwork: false
+
+    # [4] Disallow HostPath Volumes
+    - name: disallow-host-path
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "HostPath volumes are forbidden to prevent node access."
+        pattern:
+          spec:
+            volumes:
+            - hostPath: null
+
+    # [5] Restrict External IPs (CVE Prevention)
+    - name: restrict-external-ips
+      match:
+        any:
+        - resources:
+            kinds: ["Service"]
+      validate:
+        message: "ExternalIPs are not allowed."
+        pattern:
+          spec:
+            externalIPs: null
+
+    # [6] Disallow Default Namespace
+    - name: disallow-default-namespace
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "Deploying to 'default' namespace is prohibited."
+        pattern:
+          metadata:
+            namespace: "!default"
+
+---
+# =========================================================
+# 2. BEST PRACTICES (AUDIT)
+# Warns about bad practices without breaking deployments.
+# =========================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: prod-best-practices
+  annotations:
+    policies.kyverno.io/category: Best Practices
+spec:
+  validationFailureAction: Audit # Switch to 'Enforce' when ready
+  background: true
+  rules:
+    # [7] Require Probes
+    - name: require-probes
+      match:
+        any:
+        - resources:
+            kinds: ["Deployment", "StatefulSet"]
+      validate:
+        message: "Liveness and Readiness probes are required."
+        pattern:
+          spec:
+            template:
+              spec:
+                containers:
+                - livenessProbe:
+                    periodSeconds: "?*"
+                  readinessProbe:
+                    periodSeconds: "?*"
+
+    # [8] Require Requests and Limits
+    - name: require-requests-limits
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "CPU and Memory requests/limits are required."
+        pattern:
+          spec:
+            containers:
+            - resources:
+                requests:
+                  memory: "?*"
+                  cpu: "?*"
+                limits:
+                  memory: "?*"
+
+    # [9] Disallow :latest Tag
+    - name: disallow-latest-tag
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      validate:
+        message: "The ':latest' tag is forbidden; use specific versions."
+        pattern:
+          spec:
+            containers:
+            - image: "!*:latest"
+
+    # [10] Require Owner Labels
+    - name: require-labels
+      match:
+        any:
+        - resources:
+            kinds: ["Deployment"]
+      validate:
+        message: "Label 'cost-center' is required for billing."
+        pattern:
+          metadata:
+            labels:
+              cost-center: "?*"
+
+    # [11] Restrict Storage Classes
+    - name: restrict-storageclass
+      match:
+        any:
+        - resources:
+            kinds: ["PersistentVolumeClaim"]
+      validate:
+        message: "Use only approved storage classes (managed-standard/premium)."
+        pattern:
+          spec:
+            storageClassName: "managed-standard | managed-premium"
+
+    # [12] Disallow LoadBalancer Services
+    - name: check-service-type
+      match:
+        any:
+        - resources:
+            kinds: ["Service"]
+      validate:
+        message: "Type LoadBalancer is costly. Use Ingress instead."
+        pattern:
+          spec:
+            type: "!LoadBalancer"
+
+---
+# =========================================================
+# 3. AUTOMATION & MUTATION
+# Modifies resources to fix issues automatically.
+# =========================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: prod-automation
+spec:
+  background: false
+  rules:
+    # [13] Force ImagePullPolicy: Always
+    - name: set-image-pull-policy
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      mutate:
+        patchStrategicMerge:
+          spec:
+            containers:
+            - (image): "*"
+              imagePullPolicy: "Always"
+
+    # [14] Add Safe-to-Evict (Cluster Autoscaler)
+    - name: add-safe-to-evict
+      match:
+        any:
+        - resources:
+            kinds: ["Pod"]
+      mutate:
+        patchStrategicMerge:
+          metadata:
+            annotations:
+              +(cluster-autoscaler.kubernetes.io/safe-to-evict): "true"
+
+    # [15] Force Topology Spread (HA)
+    - name: add-topology-spread
+      match:
+        any:
+        - resources:
+            kinds: ["Deployment"]
+      mutate:
+        patchStrategicMerge:
+          spec:
+            template:
+              spec:
+                topologySpreadConstraints:
+                - maxSkew: 1
+                  topologyKey: topology.kubernetes.io/zone
+                  whenUnsatisfiable: ScheduleAnyway
+                  labelSelector:
+                    matchLabels:
+                      app: "{{ request.object.spec.template.metadata.labels.app }}"
+
+---
+# =========================================================
+# 4. GENERATION (MULTI-TENANCY)
+# Creates default resources for new namespaces.
+# =========================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: prod-generation
+spec:
+  rules:
+    # [16] Generate Default Network Policy (Deny All)
+    - name: generate-default-deny
+      match:
+        any:
+        - resources:
+            kinds: ["Namespace"]
+      generate:
+        kind: NetworkPolicy
+        apiVersion: networking.k8s.io/v1
+        name: default-deny-all
+        namespace: "{{request.object.metadata.name}}"
+        synchronize: true
+        data:
+          spec:
+            podSelector: {}
+            policyTypes:
+            - Ingress
+            - Egress
+
+    # [17] Sync Image Pull Secrets
+    - name: sync-secrets
+      match:
+        any:
+        - resources:
+            kinds: ["Namespace"]
+      generate:
+        apiVersion: v1
+        kind: Secret
+        name: acr-credential
+        namespace: "{{request.object.metadata.name}}"
+        synchronize: true
+        clone:
+          namespace: default
+          name: acr-credential
+
+    # [18] Generate Default Resource Quota
+    - name: generate-quota
+      match:
+        any:
+        - resources:
+            kinds: ["Namespace"]
+      generate:
+        kind: ResourceQuota
+        apiVersion: v1
+        name: default-quota
+        namespace: "{{request.object.metadata.name}}"
+        data:
+          spec:
+            hard:
+              requests.cpu: "10"
+              requests.memory: "20Gi"
+
+---
+# =========================================================
+# 5. INGRESS CHECKS
+# =========================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: prod-ingress-checks
+spec:
+  validationFailureAction: Enforce
+  rules:
+    # [19] Require Unique Ingress Hostnames
+    - name: unique-ingress-host
+      match:
+        any:
+        - resources:
+            kinds: ["Ingress"]
+      validate:
+        message: "Ingress host must be unique across the cluster."
+        deny:
+          conditions:
+            all:
+            - key: "{{ request.object.spec.rules[].host }}"
+              operator: AnyIn
+              value: "{{ request.oldObject.spec.rules[].host || [] }}"
+
+    # [20] Enforce HTTPS (TLS)
+    - name: require-ingress-tls
+      match:
+        any:
+        - resources:
+            kinds: ["Ingress"]
+      validate:
+        message: "Ingress must have TLS enabled."
+        pattern:
+          spec:
+            tls:
+            - hosts:
+              - "?*"
+              secretName: "?*"
