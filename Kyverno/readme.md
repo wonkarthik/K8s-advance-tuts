@@ -1,6 +1,6 @@
 # Production-Grade Kyverno Policies for Kubernetes
 
-This repository contains a curated collection of **Top 20 Production-Ready Kyverno Policies**. These policies are designed to secure, govern, and automate Kubernetes clusters across on-premise and cloud environments (EKS, AKS, GKE).
+This repository contains a curated collection of **Top  Production-Ready Kyverno Policies**. These policies are designed to secure, govern, and automate Kubernetes clusters across on-premise and cloud environments (EKS, AKS, GKE).
 
 
 
@@ -30,7 +30,7 @@ helm install kyverno kyverno/kyverno -n kyverno --create-namespace --set replica
 # Kyverno Policy Library
 
 These policies are categorized into **Security**, **Operations/Best Practices**, and **Multi-Tenancy**.
-
+```
 ## Prerequisites
 
 **Install Kyverno:**
